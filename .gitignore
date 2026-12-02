@@ -221,3 +221,23 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+
+
+# Model artifacts
+*.pkl
+*.joblib
+
+# MLflow
+mlruns/
+mlartifacts/
+mlflow.db*
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# macOS
+.DS_Store
