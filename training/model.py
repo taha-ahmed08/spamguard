@@ -29,6 +29,7 @@ def create_logistic_regression():
         )),
 
         ("classifier", LogisticRegression(
+            solver="liblinear",
             max_iter=1000,
             class_weight="balanced",
             random_state=42

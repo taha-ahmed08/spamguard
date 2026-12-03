@@ -1,4 +1,8 @@
 import joblib
+import mlflow
+import mlflow.sklearn
+import time
+
 from pathlib import Path
 
 from training.load_data import load_datasets
@@ -10,12 +14,19 @@ from training.model import (
 
 from training.evaluate import (
     evaluate_model,
-    print_metrics,
-    print_confusion_matrix
+    print_metrics
+)
+
+from training.tracking import (
+    setup_mlflow,
+    get_git_commit,
+    get_dataset_version
 )
 
 
 def main():
+
+    setup_mlflow()
 
     train, validation, test = load_datasets()
 
@@ -24,9 +35,6 @@ def main():
 
     X_validation = validation["message"]
     y_validation = validation["label"]
-
-    X_test = test["message"]
-    y_test = test["label"]
 
     models = {
         "naive_bayes": create_naive_bayes(),
@@ -37,46 +45,96 @@ def main():
 
     best_model = None
     best_model_name = None
+    best_run_id = None
     best_f1 = -1
 
     for name, model in models.items():
 
-        print("\nTraining:", name)
+        with mlflow.start_run(run_name=name) as run:
 
-        model.fit(X_train, y_train)
+            print("\nTraining:", name)
 
-        metrics = evaluate_model(
-            model,
-            X_validation,
-            y_validation
-        )
+            # Log dataset and code information
 
-        print_metrics(metrics)
+            mlflow.log_param("algorithm", name)
 
-        if metrics["f1"] > best_f1:
+            mlflow.log_param(
+                "git_commit",
+                get_git_commit()
+            )
 
-            best_f1 = metrics["f1"]
-            best_model = model
-            best_model_name = name
+            mlflow.log_param(
+                "dataset_hash",
+                get_dataset_version()
+            )
 
-    print("\nBest model:", best_model_name)
-    print("Validation F1:", best_f1)
+            mlflow.log_param(
+                "training_records",
+                len(train)
+            )
 
-    print("\nFinal test results:")
+            mlflow.log_param(
+                "validation_records",
+                len(validation)
+            )
 
-    test_metrics = evaluate_model(
-        best_model,
-        X_test,
-        y_test
-    )
+            # Log hyperparameters
 
-    print_metrics(test_metrics)
+            params = model.get_params()
 
-    print_confusion_matrix(
-        best_model,
-        X_test,
-        y_test
-    )
+            for key, value in params.items():
+
+                if "__" in key:
+
+                    mlflow.log_param(key, str(value))
+
+            # Train model
+
+            start_time = time.time()
+
+            model.fit(X_train, y_train)
+
+            duration = time.time() - start_time
+
+            mlflow.log_metric(
+                "training_duration_seconds",
+                duration
+            )
+
+            # Evaluate model
+
+            metrics = evaluate_model(
+                model,
+                X_validation,
+                y_validation
+            )
+
+            print_metrics(metrics)
+
+            for key, value in metrics.items():
+
+                mlflow.log_metric(
+                    "validation_" + key,
+                    value
+                )
+
+            # Save model to MLflow
+
+            mlflow.sklearn.log_model(
+                model,
+                artifact_path="model"
+            )
+
+            # Select best model
+
+            if metrics["f1"] > best_f1:
+
+                best_f1 = metrics["f1"]
+                best_model = model
+                best_model_name = name
+                best_run_id = run.info.run_id
+
+    # Save best model locally
 
     Path("models").mkdir(exist_ok=True)
 
@@ -85,7 +143,21 @@ def main():
         "models/spam_model.joblib"
     )
 
-    print("\nModel saved successfully!")
+    # Mark selected run
+
+    client = mlflow.tracking.MlflowClient()
+
+    client.set_tag(
+        best_run_id,
+        "selected_model",
+        "true"
+    )
+
+    print("\nBest model:", best_model_name)
+    print("Validation F1:", best_f1)
+    print("Best run ID:", best_run_id)
+
+    print("\nExperiment tracking completed!")
 
 
 if __name__ == "__main__":
