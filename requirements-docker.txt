@@ -1,0 +1,10 @@
+mlflow==3.1.4
+scikit-learn==1.6.1
+numpy==2.0.2
+scipy==1.13.1
+pandas==2.3.3
+joblib==1.5.3
+fastapi==0.128.8
+uvicorn==0.39.0
+pytest==8.4.2
+httpx==0.28.1
