@@ -28,7 +28,7 @@ def main():
 
     setup_mlflow()
 
-    train, validation, test = load_datasets()
+    train, validation, _ = load_datasets()
 
     X_train = train["message"]
     y_train = train["label"]
@@ -38,9 +38,7 @@ def main():
 
     models = {
         "naive_bayes": create_naive_bayes(),
-
-        "logistic_regression":
-            create_logistic_regression()
+        "logistic_regression": create_logistic_regression()
     }
 
     best_model = None
@@ -57,26 +55,10 @@ def main():
             # Log dataset and code information
 
             mlflow.log_param("algorithm", name)
-
-            mlflow.log_param(
-                "git_commit",
-                get_git_commit()
-            )
-
-            mlflow.log_param(
-                "dataset_hash",
-                get_dataset_version()
-            )
-
-            mlflow.log_param(
-                "training_records",
-                len(train)
-            )
-
-            mlflow.log_param(
-                "validation_records",
-                len(validation)
-            )
+            mlflow.log_param("git_commit", get_git_commit())
+            mlflow.log_param("dataset_hash", get_dataset_version())
+            mlflow.log_param("training_records", len(train))
+            mlflow.log_param("validation_records", len(validation))
 
             # Log hyperparameters
 
@@ -85,7 +67,6 @@ def main():
             for key, value in params.items():
 
                 if "__" in key:
-
                     mlflow.log_param(key, str(value))
 
             # Train model
@@ -121,8 +102,12 @@ def main():
             # Save model to MLflow
 
             mlflow.sklearn.log_model(
-                model,
-                artifact_path="model"
+                sk_model=model,
+                name="model",
+                input_example=[
+                    "Claim your free prize!",
+                    "Are you coming home tonight?"
+                ]
             )
 
             # Select best model

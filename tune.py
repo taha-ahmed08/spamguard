@@ -3,6 +3,8 @@ import mlflow.sklearn
 import joblib
 import time
 
+from pathlib import Path
+
 from sklearn.model_selection import (
     GridSearchCV,
     StratifiedKFold
@@ -41,6 +43,8 @@ def main():
     X_validation = validation["message"]
     y_validation = validation["label"]
 
+    # Cross-validation configuration
+
     cv = StratifiedKFold(
         n_splits=5,
         shuffle=True,
@@ -53,9 +57,12 @@ def main():
         zero_division=0
     )
 
+    # Hyperparameter configurations
+
     configurations = {
 
         "naive_bayes": {
+
             "model": create_naive_bayes(),
 
             "params": {
@@ -66,6 +73,7 @@ def main():
         },
 
         "logistic_regression": {
+
             "model": create_logistic_regression(),
 
             "params": {
@@ -89,6 +97,8 @@ def main():
 
             print("\nTuning:", name)
 
+            # Hyperparameter search
+
             search = GridSearchCV(
                 estimator=config["model"],
                 param_grid=config["params"],
@@ -105,7 +115,11 @@ def main():
 
             duration = time.time() - start
 
+            # Retrieve the best configuration
+
             model = search.best_estimator_
+
+            # Evaluate on validation data
 
             metrics = evaluate_model(
                 model,
@@ -113,18 +127,13 @@ def main():
                 y_validation
             )
 
+            # Log experiment information
+
             mlflow.log_param("algorithm", name)
-
-            mlflow.log_param(
-                "dataset_hash",
-                get_dataset_version()
-            )
-
-            mlflow.log_param(
-                "git_commit",
-                get_git_commit()
-            )
-
+            mlflow.log_param("dataset_hash", get_dataset_version())
+            mlflow.log_param("git_commit", get_git_commit())
+            mlflow.log_param("training_records", len(train))
+            mlflow.log_param("validation_records", len(validation))
             mlflow.log_param("cv_folds", 5)
 
             mlflow.log_param(
@@ -132,11 +141,14 @@ def main():
                 len(search.cv_results_["params"])
             )
 
+            # Log model hyperparameters
+
             for key, value in model.get_params().items():
 
                 if "__" in key:
-
                     mlflow.log_param(key, str(value))
+
+            # Log cross-validation results
 
             mlflow.log_metric(
                 "cv_mean_f1",
@@ -155,12 +167,16 @@ def main():
                 duration
             )
 
+            # Log validation metrics
+
             for key, value in metrics.items():
 
                 mlflow.log_metric(
                     "validation_" + key,
                     value
                 )
+
+            # Log all grid search results
 
             mlflow.log_dict(
                 {
@@ -180,19 +196,29 @@ def main():
                 "grid_search_results.json"
             )
 
+            # Save trained model to MLflow
+
             mlflow.sklearn.log_model(
-                model,
-                artifact_path="model"
+                sk_model=model,
+                name="model",
+                input_example=[
+                    "Claim your free prize!",
+                    "Are you coming home tonight?"
+                ]
             )
 
-            print("Best parameters:")
+            # Display results
+
+            print("\nBest parameters:")
             print(search.best_params_)
 
-            print("Cross-validation F1:")
+            print("\nCross-validation F1:")
             print(search.best_score_)
 
             print("\nValidation results:")
             print_metrics(metrics)
+
+            # Select best tuned model
 
             if metrics["f1"] > best_f1:
 
@@ -201,10 +227,16 @@ def main():
                 best_name = name
                 best_run_id = run.info.run_id
 
+    # Save best tuned model locally
+
+    Path("models").mkdir(exist_ok=True)
+
     joblib.dump(
         best_model,
         "models/tuned_model.joblib"
     )
+
+    # Mark winning run
 
     client = mlflow.tracking.MlflowClient()
 
