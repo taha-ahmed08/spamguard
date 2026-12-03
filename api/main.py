@@ -2,12 +2,44 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 
+from prometheus_fastapi_instrumentator import Instrumentator
+from prometheus_client import Counter, Histogram, Info
+
 from api.schemas import (
     PredictionRequest,
     PredictionResponse
 )
 
 from api.model_loader import load_champion
+
+
+PREDICTIONS = Counter(
+    "spamguard_predictions_total",
+    "Total model predictions",
+    ["prediction", "model_version"]
+)
+
+PREDICTION_LATENCY = Histogram(
+    "spamguard_prediction_duration_seconds",
+    "Model prediction duration"
+)
+
+MESSAGE_LENGTH = Histogram(
+    "spamguard_message_length",
+    "Incoming message length",
+    buckets=[10, 25, 50, 100, 200, 500, 1000, 10000]
+)
+
+SPAM_PROBABILITY = Histogram(
+    "spamguard_spam_probability",
+    "Distribution of spam probabilities",
+    buckets=[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+)
+
+MODEL_INFO = Info(
+    "spamguard_model",
+    "Currently deployed model"
+)
 
 
 @asynccontextmanager
@@ -17,6 +49,10 @@ async def lifespan(app: FastAPI):
 
     app.state.model = model
     app.state.model_version = version
+
+    MODEL_INFO.info({
+        "version": str(version)
+    })
 
     yield
 
@@ -65,22 +101,35 @@ def predict(
         )
 
     model = request.app.state.model
+    version = request.app.state.model_version
 
-    prediction = model.predict([message])[0]
+    with PREDICTION_LATENCY.time():
 
-    probabilities = model.predict_proba([message])[0]
+        prediction = model.predict([message])[0]
+
+        probabilities = model.predict_proba([message])[0]
 
     scores = dict(
         zip(model.classes_, probabilities)
     )
 
+    PREDICTIONS.labels(
+        prediction=str(prediction),
+        model_version=str(version)
+    ).inc()
+
+    MESSAGE_LENGTH.observe(len(message))
+
+    SPAM_PROBABILITY.observe(
+        float(scores["spam"])
+    )
+
     return {
         "prediction": str(prediction),
-
         "spam_probability": float(scores["spam"]),
-
         "ham_probability": float(scores["ham"]),
-
-        "model_version":
-            request.app.state.model_version
+        "model_version": str(version)
     }
+
+
+Instrumentator().instrument(app).expose(app)
