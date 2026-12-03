@@ -3,42 +3,16 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 
 from prometheus_fastapi_instrumentator import Instrumentator
-from prometheus_client import Counter, Histogram, Info
 
-from api.schemas import (
-    PredictionRequest,
-    PredictionResponse
-)
-
+from api.schemas import PredictionRequest, PredictionResponse
 from api.model_loader import load_champion
 
-
-PREDICTIONS = Counter(
-    "spamguard_predictions_total",
-    "Total model predictions",
-    ["prediction", "model_version"]
-)
-
-PREDICTION_LATENCY = Histogram(
-    "spamguard_prediction_duration_seconds",
-    "Model prediction duration"
-)
-
-MESSAGE_LENGTH = Histogram(
-    "spamguard_message_length",
-    "Incoming message length",
-    buckets=[10, 25, 50, 100, 200, 500, 1000, 10000]
-)
-
-SPAM_PROBABILITY = Histogram(
-    "spamguard_spam_probability",
-    "Distribution of spam probabilities",
-    buckets=[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
-)
-
-MODEL_INFO = Info(
-    "spamguard_model",
-    "Currently deployed model"
+from api.metrics import (
+    PREDICTIONS,
+    PREDICTION_LATENCY,
+    MESSAGE_LENGTH,
+    SPAM_PROBABILITY,
+    MODEL_INFO
 )
 
 
@@ -82,14 +56,8 @@ def health(request: Request):
     }
 
 
-@app.post(
-    "/predict",
-    response_model=PredictionResponse
-)
-def predict(
-    payload: PredictionRequest,
-    request: Request
-):
+@app.post("/predict", response_model=PredictionResponse)
+def predict(payload: PredictionRequest, request: Request):
 
     message = payload.message.strip()
 
@@ -109,9 +77,7 @@ def predict(
 
         probabilities = model.predict_proba([message])[0]
 
-    scores = dict(
-        zip(model.classes_, probabilities)
-    )
+    scores = dict(zip(model.classes_, probabilities))
 
     PREDICTIONS.labels(
         prediction=str(prediction),
@@ -120,9 +86,7 @@ def predict(
 
     MESSAGE_LENGTH.observe(len(message))
 
-    SPAM_PROBABILITY.observe(
-        float(scores["spam"])
-    )
+    SPAM_PROBABILITY.observe(float(scores["spam"]))
 
     return {
         "prediction": str(prediction),
@@ -132,4 +96,6 @@ def predict(
     }
 
 
-Instrumentator().instrument(app).expose(app)
+Instrumentator(
+    excluded_handlers=["/metrics"]
+).instrument(app).expose(app)
