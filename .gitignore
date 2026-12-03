@@ -241,3 +241,5 @@ mlflow.db*
 
 # macOS
 .DS_Store
+
+reports/

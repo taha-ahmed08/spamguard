@@ -2,15 +2,21 @@ import mlflow
 import mlflow.sklearn
 import numpy as np
 import time
+import json
 
+from pathlib import Path
 from mlflow.tracking import MlflowClient
+from mlflow.models import infer_signature
 
 from training.load_data import load_datasets
+
 from training.model import (
     create_naive_bayes,
     create_logistic_regression
 )
+
 from training.evaluate import evaluate_model, print_metrics
+
 from training.tracking import (
     setup_mlflow,
     get_git_commit,
@@ -34,8 +40,6 @@ def main():
     X_val = validation["message"]
     y_val = validation["label"]
 
-    # Load the existing champion
-
     champion_version = client.get_model_version_by_alias(
         MODEL_NAME,
         "champion"
@@ -51,8 +55,6 @@ def main():
 
     print("\nCurrent champion:", champion_version)
     print_metrics(champion_metrics)
-
-    # Define candidate configurations
 
     naive_bayes = create_naive_bayes()
 
@@ -75,8 +77,6 @@ def main():
     best_f1 = -1
     best_uri = None
     best_metrics = None
-
-    # Train candidates
 
     for name, model in models.items():
 
@@ -108,7 +108,7 @@ def main():
             probabilities = model.predict_proba(X_val)
 
             if not np.isfinite(probabilities).all():
-                raise ValueError("Invalid model probabilities")
+                raise ValueError("Invalid probabilities")
 
             metrics = evaluate_model(
                 model, X_val, y_val
@@ -123,13 +123,21 @@ def main():
                     value
                 )
 
+            example = np.array([
+                "Claim your free prize!",
+                "Are you coming home tonight?"
+            ])
+
+            signature = infer_signature(
+                example,
+                model.predict(example)
+            )
+
             model_info = mlflow.sklearn.log_model(
                 sk_model=model,
                 name="model",
-                input_example=[
-                    "Claim your free prize!",
-                    "Are you coming home tonight?"
-                ]
+                signature=signature,
+                input_example=example
             )
 
             if metrics["f1"] > best_f1:
@@ -137,8 +145,6 @@ def main():
                 best_f1 = metrics["f1"]
                 best_uri = model_info.model_uri
                 best_metrics = metrics
-
-    # Register the best candidate
 
     registered = mlflow.register_model(
         model_uri=best_uri,
@@ -153,22 +159,17 @@ def main():
         candidate_version
     )
 
-    print("\nCandidate version:", candidate_version)
-    print_metrics(best_metrics)
-
-    # Quality gates
-
     checks = {
-        "F1 improvement":
+        "f1_improvement":
             best_metrics["f1"] > champion_metrics["f1"],
 
-        "Minimum precision":
+        "minimum_precision":
             best_metrics["precision"] >= 0.90,
 
-        "Minimum recall":
+        "minimum_recall":
             best_metrics["recall"] >= 0.90,
 
-        "Minimum accuracy":
+        "minimum_accuracy":
             best_metrics["accuracy"] >= 0.95
     }
 
@@ -181,47 +182,42 @@ def main():
         client.set_model_version_tag(
             MODEL_NAME,
             candidate_version,
-            name.lower().replace(" ", "_"),
+            name,
             str(passed)
         )
 
-    # Promote or reject the candidate
+    approved = all(checks.values())
 
-    if all(checks.values()):
+    client.set_model_version_tag(
+        MODEL_NAME,
+        candidate_version,
+        "approval_status",
+        "approved" if approved else "rejected"
+    )
 
-        client.set_registered_model_alias(
-            MODEL_NAME,
-            "previous_champion",
-            champion_version
-        )
+    decision = {
+        "approved": approved,
+        "previous_champion": str(champion_version),
+        "candidate_version": str(candidate_version),
+        "dataset_hash": get_dataset_version(),
+        "champion_metrics": champion_metrics,
+        "candidate_metrics": best_metrics,
+        "quality_gates": checks
+    }
 
-        client.set_registered_model_alias(
-            MODEL_NAME,
-            "champion",
-            candidate_version
-        )
+    Path("reports").mkdir(exist_ok=True)
 
-        client.set_model_version_tag(
-            MODEL_NAME,
-            candidate_version,
-            "approval_status",
-            "approved"
-        )
+    with open("reports/deployment_decision.json", "w") as file:
 
-        print("\nCandidate promoted!")
-        print("New champion:", candidate_version)
+        json.dump(decision, file, indent=4)
 
+    print("\nCandidate:", candidate_version)
+    print("Approved:", approved)
+
+    if approved:
+        print("Candidate ready for deployment.")
     else:
-
-        client.set_model_version_tag(
-            MODEL_NAME,
-            candidate_version,
-            "approval_status",
-            "rejected"
-        )
-
-        print("\nCandidate rejected.")
-        print("Champion remains:", champion_version)
+        print("Candidate rejected. Champion unchanged.")
 
 
 if __name__ == "__main__":

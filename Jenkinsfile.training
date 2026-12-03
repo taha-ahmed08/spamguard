@@ -1,0 +1,209 @@
+pipeline {
+
+    agent any
+
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
+    }
+
+    triggers {
+        pollSCM('H/2 * * * *')
+    }
+
+    environment {
+        TRAIN_IMAGE = 'spamguard-training'
+        API_CONTAINER = 'spamguard-api'
+
+        MLFLOW_URI = 'http://host.docker.internal:5002'
+
+        DVC_STORAGE = '/Users/tahaa/dvc-storage/spamguard'
+
+        REPO_URL = 'https://github.com/taha-ahmed08/spamguard.git'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                checkout scm
+
+                script {
+                    env.SOURCE_COMMIT = sh(
+                        script: 'git rev-parse HEAD',
+                        returnStdout: true
+                    ).trim()
+
+                    env.TRAIN_CONTAINER =
+                        "spamguard-trainer-${BUILD_NUMBER}"
+                }
+            }
+        }
+
+        stage('Build Training Image') {
+            steps {
+                sh '''
+                    docker build \
+                        -f Dockerfile.training \
+                        -t $TRAIN_IMAGE:$BUILD_NUMBER .
+                '''
+            }
+        }
+
+        stage('Prepare Training Environment') {
+            steps {
+                sh '''
+                    docker run -d \
+                        --name "$TRAIN_CONTAINER" \
+                        -e MLFLOW_TRACKING_URI="$MLFLOW_URI" \
+                        -v "$DVC_STORAGE:/dvc-storage:ro" \
+                        "$TRAIN_IMAGE:$BUILD_NUMBER" \
+                        sleep infinity
+
+                    docker exec "$TRAIN_CONTAINER" \
+                        git clone "$REPO_URL" /workspace
+
+                    docker exec -w /workspace "$TRAIN_CONTAINER" \
+                        git checkout "$SOURCE_COMMIT"
+                '''
+            }
+        }
+
+        stage('Retrieve Dataset') {
+            steps {
+                sh '''
+                    docker exec -w /workspace "$TRAIN_CONTAINER" \
+                        dvc remote add --local -d \
+                        training-storage /dvc-storage
+
+                    docker exec -w /workspace "$TRAIN_CONTAINER" \
+                        dvc pull
+                '''
+            }
+        }
+
+        stage('Retrain and Evaluate') {
+            steps {
+                sh '''
+                    docker exec -w /workspace "$TRAIN_CONTAINER" \
+                        python retrain.py
+
+                    mkdir -p reports
+
+                    docker cp \
+                        "$TRAIN_CONTAINER:/workspace/reports/deployment_decision.json" \
+                        reports/deployment_decision.json
+                '''
+
+                archiveArtifacts artifacts:
+                    'reports/deployment_decision.json'
+            }
+        }
+
+        stage('Quality Gate') {
+            steps {
+                script {
+                    env.APPROVED = sh(
+                        script: '''
+                            docker exec -w /workspace "$TRAIN_CONTAINER" \
+                            python -c "import json; print(str(json.load(open('reports/deployment_decision.json'))['approved']).lower())"
+                        ''',
+                        returnStdout: true
+                    ).trim()
+
+                    echo "Candidate approved: ${env.APPROVED}"
+                }
+            }
+        }
+
+        stage('Promote and Deploy') {
+
+            when {
+                expression {
+                    env.APPROVED == 'true'
+                }
+            }
+
+            steps {
+
+                script {
+
+                    def previousVersion = sh(
+                        script: '''
+                            docker exec -w /workspace "$TRAIN_CONTAINER" \
+                            python -c "import json; print(json.load(open('reports/deployment_decision.json'))['previous_champion'])"
+                        ''',
+                        returnStdout: true
+                    ).trim()
+
+                    def candidateVersion = sh(
+                        script: '''
+                            docker exec -w /workspace "$TRAIN_CONTAINER" \
+                            python -c "import json; print(json.load(open('reports/deployment_decision.json'))['candidate_version'])"
+                        ''',
+                        returnStdout: true
+                    ).trim()
+
+                    sh '''
+                        docker exec -w /workspace "$TRAIN_CONTAINER" \
+                            python promote.py
+                    '''
+
+                    try {
+
+                        sh 'docker restart $API_CONTAINER'
+
+                        retry(10) {
+
+                            sleep time: 3, unit: 'SECONDS'
+
+                            sh """
+                                docker exec \$API_CONTAINER \
+                                python -c "import urllib.request,json; d=json.load(urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=5)); assert d['status']=='healthy'; assert str(d['model_version'])=='${candidateVersion}'; print(d)"
+                            """
+                        }
+
+                    } catch (err) {
+
+                        echo 'Deployment failed. Rolling back.'
+
+                        sh """
+                            docker exec -w /workspace \
+                                \$TRAIN_CONTAINER \
+                                python rollback.py ${previousVersion}
+
+                            docker restart \$API_CONTAINER
+                        """
+
+                        retry(10) {
+
+                            sleep time: 3, unit: 'SECONDS'
+
+                            sh """
+                                docker exec \$API_CONTAINER \
+                                python -c "import urllib.request,json; d=json.load(urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=5)); assert d['status']=='healthy'; assert str(d['model_version'])=='${previousVersion}'"
+                            """
+                        }
+
+                        error('Candidate deployment failed. Previous champion restored.')
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+
+        always {
+            sh 'docker rm -f "$TRAIN_CONTAINER" || true'
+        }
+
+        success {
+            echo 'Continuous training completed successfully.'
+        }
+
+        failure {
+            echo 'Continuous training pipeline failed.'
+        }
+    }
+}

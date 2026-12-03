@@ -1,13 +1,18 @@
+import os
 import mlflow
 import subprocess
+
 from pathlib import Path
 
 
 def setup_mlflow():
 
-    mlflow.set_tracking_uri(
+    tracking_uri = os.getenv(
+        "MLFLOW_TRACKING_URI",
         "http://127.0.0.1:5002"
     )
+
+    mlflow.set_tracking_uri(tracking_uri)
 
     mlflow.set_experiment("SpamGuard")
 
